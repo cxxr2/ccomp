@@ -1,0 +1,3 @@
+// native.c is ccomp's C: XCB, Vulkan and the kernel's sync files
+c_sources = ["native.c"];
+c_libs_linux = ["vulkan", "xcb", "xcb-composite", "xcb-damage", "xcb-xfixes", "xcb-shape", "xcb-dri3", "xcb-sync"];

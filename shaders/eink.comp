@@ -1,0 +1,76 @@
+#version 450
+// E-ink: the finished frame shown as electronic paper. Each pixel becomes a level of grey between the
+// ink and the paper, in the panel's few levels (dithered, so gradients stay smooth), on paper with a
+// faint grain. The panel keeps what it shows between frames: a pixel moves to its new level over a
+// few frames rather than at once, and what was there before stays faintly behind, a ghost that
+// fades. A full refresh (turning it on, pkill -USR2 ccomp) flashes the picture inverted, then blank,
+// and leaves no ghosts.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(push_constant) uniform PC {
+    vec4 paper;  // rgb: the paper's colour; a: its grain
+    vec4 ink;    // rgb: the ink's colour; a: how much of the picture's colour shows through (0: black and white)
+    vec4 tone;   // contrast, gamma, grey levels (0: smooth), how strong ghosts are
+    vec4 step;   // x: how far a pixel goes to its new level this frame, y: how far ghosts fade this frame,
+                 // z: refresh flash (0: none, 1: inverted, 2: blank), w: 1 = invert the picture's brightness
+    ivec2 size;  // the screen
+    int swap;    // 1: write blue first (the screen is BGRA, the image written RGBA)
+    int fresh;   // 1: the panel's memory is not filled in yet (or a full refresh): start from the picture
+} pc;
+layout(set = 0, binding = 0) uniform sampler2D scene;            // the frame as ccomp drew it
+layout(set = 0, binding = 1, rgba16f) uniform image2D panel;     // r: the level shown, g: the ghost's
+layout(set = 0, binding = 2, rgba8) uniform writeonly image2D shown;
+
+const vec3 REC709 = vec3(0.2126, 0.7152, 0.0722);
+
+float hash(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+float value_noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+
+// Paper: fibres a little longer across than down, blotches, and a fine tooth; -0.5..0.5, the same every frame.
+float grain(vec2 p) {
+    return 0.45 * value_noise(p * vec2(0.35, 0.6)) + 0.35 * value_noise(p * 0.07) + 0.2 * hash(p) - 0.5;
+}
+
+// Interleaved gradient noise: a dither threshold per pixel that has no visible pattern.
+float dither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    vec3 c = texelFetch(scene, p, 0).rgb;
+    float l = dot(c, REC709);
+    if (pc.step.w > 0.5) l = 1.0 - l;
+    l = clamp((pow(l, pc.tone.y) - 0.5) * pc.tone.x + 0.5, 0.0, 1.0);
+    if (pc.tone.z >= 2.0) { // the panel's levels: 16 on most
+        float n = pc.tone.z - 1.0;
+        l = min(floor(l * n + dither(vec2(p))), n) / n;
+    }
+
+    vec4 s = imageLoad(panel, p);
+    if (pc.fresh != 0) s = vec4(l, l, 0.0, 0.0);
+    else {
+        s.r = mix(s.r, l, pc.step.x); // the particles move over a few frames
+        s.g = mix(s.g, s.r, pc.step.y); // the ghost follows, much more slowly
+    }
+    imageStore(panel, p, s);
+    float level = mix(s.r, s.g, pc.tone.w);
+    if (pc.step.z > 1.5) level = 1.0;
+    else if (pc.step.z > 0.5) level = 1.0 - l;
+
+    vec3 col = mix(pc.ink.rgb, pc.paper.rgb, level);
+    if (pc.ink.a > 0.0) { // a colour filter over the panel, as on Kaleido: muted, darker colours
+        vec3 tint = c / max(max(c.r, max(c.g, c.b)), 1e-3);
+        col *= mix(vec3(1.0), tint, pc.ink.a * (pc.step.z > 0.5 ? 0.0 : 1.0));
+    }
+    col *= 1.0 + pc.paper.a * grain(vec2(p)) * (0.35 + 0.65 * level); // shows most on bare paper
+    col = clamp(col, 0.0, 1.0);
+    imageStore(shown, p, pc.swap != 0 ? vec4(col.bgr, 1.0) : vec4(col, 1.0));
+}

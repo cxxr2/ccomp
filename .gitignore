@@ -1,0 +1,10 @@
+# built binaries
+/ccomp
+/goose/ccomp
+# generated from the GLSL sources by make
+shaders/*.inc
+shaders/*.spv
+# local settings, made from config.def.h on the first build
+/config.h
+# backups
+*.bak*
