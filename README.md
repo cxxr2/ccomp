@@ -29,5 +29,3 @@ ccomp -l             # list windows as ccomp sees them; changes nothing
 pkill -USR1 ccomp    # re-read the glow colour file
 pkill -USR2 ccomp    # e-ink: full refresh, clears the ghosts
 ```
-
-`goose/` holds a port to the Goose language (logic in `ccomp.goose`, C plumbing in `native.c`).
