@@ -23,7 +23,7 @@
  * them blurred (dual Kawase, in passes at half, a quarter and an eighth of the size) with its colours
  * deepened, under their own contents.
  *
- * Terminals (gradient_classes) get cbar's text gradient on their bold text and a CRT-like bloom
+ * Terminals (gradient_classes) can get a gradient on their bold text and a CRT-like bloom
  * round their bright text.
  *
  * Ordinary windows animate: they grow in when opened, shrink away when closed (ccomp keeps its copy
@@ -130,11 +130,18 @@ static uint32_t prop32(xcb_window_t w, xcb_atom_t prop) {
     return v;
 }
 
-/* One colour from cbar's polybar-style colour file ("name = [aa]rrggbb"), or fallback. */
+/* A path from the config, with a leading ~ meaning $HOME. */
+static const char *config_path(const char *p, char *out, size_t n) {
+    const char *home = getenv("HOME");
+    snprintf(out, n, "%s%s", p[0] == '~' && home ? home : "", p + (p[0] == '~' && home));
+    return out;
+}
+
+/* One colour from a polybar-style colour file ("name = [aa]rrggbb"), or fallback. */
 static uint32_t file_color(const char *name, uint32_t fallback) {
     uint32_t rgb = fallback;
     char path[1024], line[128], key[32], hex[32];
-    snprintf(path, sizeof path, "%s%s", colorfile[0] == '~' ? getenv("HOME") : "", colorfile + (colorfile[0] == '~'));
+    config_path(colorfile, path, sizeof path);
     FILE *f = *name ? fopen(path, "r") : NULL;
     while (f && fgets(line, sizeof line, f))
         if (sscanf(line, " %31[a-z-] = %31[#0-9a-fA-F]", key, hex) == 2 && !strcmp(key, name)) {
@@ -1155,9 +1162,11 @@ static uint32_t bold_colors[8] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u}; /* ~0
 static void read_palette(void) {
     static time_t seen;
     struct stat st;
-    if (!gradient_palette[0] || stat(gradient_palette, &st) != 0 || st.st_mtime == seen) return;
+    char path[1024];
+    config_path(gradient_palette, path, sizeof path);
+    if (!path[0] || stat(path, &st) != 0 || st.st_mtime == seen) return;
     seen = st.st_mtime;
-    FILE *f = fopen(gradient_palette, "r");
+    FILE *f = fopen(path, "r");
     if (!f) return;
     uint32_t bright[16], plain[24];
     int nb = 0, np = 0;
