@@ -30,4 +30,14 @@ pkill -USR1 ccomp    # re-read the glow colour file
 pkill -USR2 ccomp    # e-ink: full refresh, clears the ghosts
 ```
 
-`goose/` holds a port to the Goose language (logic in `ccomp.goose`, C plumbing in `native.c`).
+## Goose port
+
+This branch also holds a port to the Goose language in `goose/`. The logic is in `ccomp.goose` and the settings in `config.goose`; `native.c` holds only the XCB, Vulkan, dma-buf and signal plumbing. It embeds the shaders as `../shaders/*.spv`.
+
+```sh
+cd goose
+make            # needs the Goose compiler (GOOSE=path/to/goose)
+make install
+```
+
+The C version on `main` is the one in daily use.
