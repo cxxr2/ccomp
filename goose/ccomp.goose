@@ -13,7 +13,7 @@
 // changes (Damage) the X server copies it there on the GPU. Then the screen is drawn again in one
 // pass: the wallpaper, then each window bottom to top with a shader that rounds it, dims it and puts
 // its shadow under it. Frames go out on vsync to the overlay window. Only what changed is copied and
-// drawn. Stained glass blurs what is behind see-through windows; terminals get cbar's text gradient
+// drawn. Stained glass blurs what is behind see-through windows; terminals can get a text gradient
 // on their bold text and a CRT-like bloom; ordinary windows animate; a fullscreen window on top is
 // shown directly; e-ink redraws the whole screen as electronic paper.
 //
@@ -198,10 +198,10 @@ fn hex_prefix(s: const u8[:]) -> u32 {
 
 fn is_hex(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '#' }
 
-// One colour from cbar's polybar-style colour file ("name = [#][aa]rrggbb"), or fallback.
+// One colour from a polybar-style colour file ("name = [#][aa]rrggbb"), or fallback.
 fn file_color(name: const u8[:], fallback: u32) -> u32 {
     var rgb = fallback;
-    guard name.len > 0 else { return rgb; }
+    guard name.len > 0 && colorfile.len > 0 else { return rgb; }
     var path: u8[>..] = [];
     if colorfile[0] == '~' {
         env("HOME", path);
@@ -663,11 +663,18 @@ var palette_seen: i64 = 0;
 // file has changed.
 fn read_palette() {
     guard gradient_palette.len > 0 else { return; }
-    let mtime = file_mtime(gradient_palette);
+    var path: u8[>..] = [];
+    if gradient_palette[0] == '~' {
+        env("HOME", path);
+        path.append(gradient_palette[1..]);
+    } else {
+        path.append(gradient_palette);
+    }
+    let mtime = file_mtime(path);
     guard mtime != 0 && mtime != palette_seen else { return; }
     palette_seen = mtime;
     var text: u8[>..] = [];
-    guard read_file(gradient_palette, text) else { return; }
+    guard read_file(path, text) else { return; }
     var bright: u32[..16] = [];
     var plain: u32[..24] = [];
     var section: u8[..64] = [];
