@@ -32,12 +32,28 @@ pkill -USR2 ccomp    # e-ink: full refresh, clears the ghosts
 
 ## Goose port
 
-This branch also holds a port to the Goose language in `goose/`. The logic is in `ccomp.goose` and the settings in `config.goose`; `native.c` holds only the XCB, Vulkan, dma-buf and signal plumbing. It embeds the shaders as `../shaders/*.spv`.
+This branch also holds a full port of ccomp to [Goose](https://github.com/aardappel/goose), a memory-safe systems language with no heap. Goose keeps every value on a data stack the compiler manages, so it has no allocator and no garbage collector. The port does everything the C version does, with the same shaders and settings.
+
+| File | What it holds |
+| --- | --- |
+| `goose/ccomp.goose` | All of the compositor's logic: the window list, damage tracking, animations, working out what each frame draws, fullscreen unredirect and e-ink |
+| `goose/config.goose` | The settings, the same as `config.def.h` |
+| `goose/native.c` | What Goose can't express directly: XCB replies, Vulkan create-info structs (structs of pointers), the dma-buf and sync-file ioctls, and signal handlers. These are plain functions that make no decisions; `ccomp.goose` calls them |
+| `goose/ccomp.build` | Tells the Goose compiler to link `native.c` against Vulkan and the xcb libraries |
+
+Vulkan handles pass between the two sides as `u64`s, and structs such as `Img` are laid out the same way on both sides. The SPIR-V shaders from `shaders/` are embedded into the binary with `embed_file`.
+
+### Building
 
 ```sh
 cd goose
-make            # needs the Goose compiler (GOOSE=path/to/goose)
-make install
+make                        # GOOSE=path/to/goose if the compiler isn't at ~/.repos/goose/build/goose
+make check                  # type-check only
+make install                # to ~/.local/bin/ccomp, replacing the C build
 ```
 
-The C version on `main` is the one in daily use.
+Needs a built Goose compiler, plus the same libraries and `glslc` as the C version. Settings are compiled in: edit `config.goose` and run `make` again.
+
+### Status
+
+Experimental. `ccomp -l` prints the same output as the C version, and a short live run drew correctly. E-ink, fullscreen unredirect and shaped windows haven't been tried yet. The C version on `main` is the one in daily use.
