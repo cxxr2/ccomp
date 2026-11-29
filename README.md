@@ -20,6 +20,12 @@ make install    # to ~/.local/bin (PREFIX=... to change)
 
 Settings are compiled in: edit `config.h` and run `make` again.
 
+The defaults work on any setup: rounded corners, a soft black drop shadow, dimmed inactive windows, animations and blur behind see-through terminals, with your window manager's border colours. These effects are off by default because they need matching to your setup:
+
+- **Border gradient and glow colours** from a colour file (`colorfile`, `border_color`, `glow_key`), e.g. a pywal template.
+- **Bold-text gradient** in terminals (`gradient_top`, `gradient_bottom`). `gradient_line` and `gradient_first` must match your terminal's font and padding.
+- **Bloom** around bright terminal text (`bloom_strength`). Made for dark terminal themes.
+
 ## Usage
 
 ```sh
