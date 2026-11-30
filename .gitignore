@@ -8,3 +8,8 @@ shaders/*.spv
 /config.h
 # backups
 *.bak*
+# benchmark build and logs
+/bench/cbench
+/bench/*.log
+/bench/run.out
+/bench/run.err

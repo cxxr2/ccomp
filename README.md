@@ -35,3 +35,9 @@ ccomp -l             # list windows as ccomp sees them; changes nothing
 pkill -USR1 ccomp    # re-read the glow colour file
 pkill -USR2 ccomp    # e-ink: full refresh, clears the ghosts
 ```
+
+## Benchmark
+
+Against picom v13 (GLX) with matching effects on the same desktop: ccomp uses about half the CPU and a third of the GPU time under load, and close to nothing when idle, because it only draws when something changed. Its weak spot is many small damage rectangles, which cost the X server far more under ccomp. Details, method and numbers: [bench/](bench/README.md).
+
+![ccomp vs picom](bench/chart.svg)
