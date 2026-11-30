@@ -8,9 +8,9 @@ Both compositors were run on the same desktop with the same synthetic load, one 
 
 - AMD Ryzen 7 5800X3D, Radeon RX 9060 XT (RADV), Mesa 26.2.8, Linux 7.2.15_1, Xorg + amdgpu driver, i3
 - One 2560×1080 screen at 75 Hz
-- **ccomp** at commit a80ecc7, FIFO (vsync) Vulkan swapchain, with my config: rounded corners, shadows, dimming, animations, blur behind see-through terminals, bloom and gradient borders
+- **ccomp** with the Damage and WSI fixes below, FIFO (vsync) Vulkan swapchain, with my config: rounded corners, shadows, dimming, animations, blur behind see-through terminals, bloom and gradient borders
 - **picom** v13 (`picom-13_3`), GLX backend, vsync on, use-damage on, a config with matching effects: 12 px corners, shadows, dual-Kawase blur, fading, open/close/geometry animations, inactive dim ([picom.conf](picom.conf))
-- Run on an empty i3 workspace, so only the bar and the test windows were on screen
+- Run on an empty i3 workspace, so only the bar and the test windows were on screen. The first run (below) had more going on in the background, so its idle and frames/s figures are higher for both compositors
 
 ## Scenarios
 
@@ -31,41 +31,56 @@ Both compositors were run on the same desktop with the same synthetic load, one 
 
 | scenario | compositor | CPU % | GPU % | Xorg CPU % | frames/s | RSS MB |
 |---|---|--:|--:|--:|--:|--:|
-| idle | ccomp | 0.2 | 0.1 | 1.0 | 2.9 | 64 |
-| idle | picom | 2.3 | 2.2 | 2.9 | 71.5 | 104 |
-| latency | ccomp | 0.6 | 0.5 | 2.5 | 26.8 | 64 |
-| latency | picom | 2.1 | 1.9 | 2.8 | 55.0 | 104 |
-| damage | ccomp | 1.3 | 0.9 | 3.3 | 74.9 | 64 |
-| damage | picom | 3.1 | 2.6 | 3.7 | 75.0 | 104 |
-| small | ccomp | 4.6 | 1.4 | 23.9 | 74.8 | 64 |
-| small | picom | 4.1 | 2.9 | 5.0 | 75.0 | 104 |
-| move | ccomp | 1.4 | 1.4 | 2.6 | 74.9 | 64 |
-| move | picom | 3.0 | 3.0 | 3.0 | 75.0 | 104 |
-| mapcycle | ccomp | 0.9 | 0.7 | 2.1 | 42.0 | 64 |
-| mapcycle | picom | 2.9 | 2.9 | 3.0 | 74.8 | 104 |
+| idle | ccomp | 0.0 | 0.0 | 0.2 | 0.6 | 64 |
+| idle | picom | 0.0 | 0.0 | 0.1 | 0.5 | 100 |
+| latency | ccomp | 0.2 | 0.1 | 0.4 | 10.5 | 64 |
+| latency | picom | 0.5 | 0.1 | 0.6 | 10.5 | 100 |
+| damage | ccomp | 1.1 | 0.4 | 2.1 | 74.9 | 64 |
+| damage | picom | 2.3 | 1.2 | 2.1 | 74.9 | 100 |
+| small | ccomp | 1.6 | 1.0 | 3.9 | 74.9 | 64 |
+| small | picom | 3.1 | 1.6 | 3.7 | 75.0 | 100 |
+| move | ccomp | 1.1 | 1.3 | 1.4 | 75.0 | 64 |
+| move | picom | 2.3 | 1.5 | 1.7 | 74.9 | 100 |
+| mapcycle | ccomp | 0.2 | 0.3 | 0.7 | 6.1 | 64 |
+| mapcycle | picom | 2.1 | 1.8 | 1.3 | 67.6 | 100 |
 
 Damage → frame on screen, `latency` scenario (ms):
 
 | compositor | median | mean | p95 | max |
 |---|--:|--:|--:|--:|
-| ccomp | 10.59 | 8.05 | 11.54 | 13.16 |
-| picom | 7.35 | 5.78 | 9.55 | 9.65 |
+| ccomp | 9.76 | 9.65 | 16.67 | 16.75 |
+| picom | 11.15 | 8.41 | 12.19 | 12.72 |
 
 ## What it shows
 
-- **Idle**: ccomp only draws when something changed (about 3 frames/s for the bar). picom presented ~72 frames/s with only the bar on screen, i.e. it repainted on nearly every vblank, costing ~2% CPU and ~2% GPU for nothing.
-- **Under load** (damage, move) both keep up with the 75 Hz screen. ccomp uses about half the CPU and a third of the GPU time.
-- **Many small damage rectangles** (small) is ccomp's weak spot: the compositor itself is level with picom, but **Xorg uses ~24% CPU under ccomp against ~5% under picom**. ccomp makes the X server do much more work per damage rectangle; this is worth fixing.
-- **Memory**: ccomp ~64 MB RSS, picom ~104 MB.
-- **Latency** (damage made → frame on screen): ccomp median ~10.6 ms, picom ~7.4 ms. Both are within one 13.3 ms refresh. The picom figure is flattering, though: it was presenting continuously, so the "next frame after the damage" was often one already in flight that didn't contain the change. ccomp was otherwise idle, so its figure is the real time to a frame that includes the change.
-- **mapcycle** frames/s for ccomp (42) is lower because it only draws while an animation is running. picom stayed at 75.
+- **Under load** (full-window redraws, a moving window, many small changes) both keep up with the 75 Hz screen. ccomp uses about half the CPU of picom and less GPU time.
+- **Idle** both draw nothing (well under one frame a second for the bar's clock).
+- **Memory**: ccomp ~64 MB RSS, picom ~100 MB.
+- **Latency** (damage made → frame on screen): ccomp median ~9.8 ms, picom ~11.2 ms, both within one or two 13.3 ms refreshes. ccomp's p95 is higher (16.7 ms) because a change that just misses a vblank waits for the next one.
+- **mapcycle** isn't a like-for-like comparison: the test windows are override-redirect popups, which ccomp shows and hides without animating, while picom runs its open/close animations on them (hence ~68 frames/s against ~6).
+
+## Fixed by this benchmark
+
+The first run (commit e2a65c1, kept in [results-before.json](results-before.json)) found that with many small changes **Xorg used ~24% CPU under ccomp** against ~5% under picom. Two changes fixed it:
+
+1. ccomp asked for Damage events at `RAW_RECTANGLES` level, so the X server sent an event for every rectangle drawn (~7,700 a second in the `small` scenario). It now asks for `NON_EMPTY` (one event when a window starts changing), and once a frame takes the changed region out with `DamageSubtract`, copying through it as the GC clip and fetching it to know what to redraw. The subtract and the copy go to the X server in the same batch of requests, so nothing drawn in between is lost.
+2. That exposed an older bug: Mesa's Vulkan WSI reads Present events from the surface's xcb connection on a thread of its own. Because it shared ccomp's connection, that thread pulled ccomp's Damage events into xcb's queue while the main loop slept in `poll()`, so an update waited a frame or two (40–60 frames/s instead of 75). The raw event flood had been hiding it. Vulkan now gets its own connection.
+
+ccomp before → after, same machine:
+
+| scenario | ccomp CPU % | Xorg CPU % | frames/s |
+|---|--:|--:|--:|
+| damage | 1.3 → 1.1 | 3.3 → 2.1 | 75 → 75 |
+| small | 4.6 → 1.6 | 23.9 → 3.9 | 75 → 75 |
+| move | 1.4 → 1.1 | 2.6 → 1.4 | 75 → 75 |
 
 ## Reproduce
 
 ```sh
 cd bench
 gcc -O2 -o cbench cbench.c $(pkg-config --cflags --libs xcb xcb-present xcb-composite) -lm
-python3 run.py      # switches to an empty i3 workspace, runs ccomp then picom, restarts ccomp; SECS= REPS= to change
+python3 run.py      # switches to an empty i3 workspace, runs ccomp then picom, restarts ccomp
+# SECS= REPS= SCEN="damage small" ONLY=ccomp CCOMP=../ccomp OUT=new.json to narrow it down
 python3 report.py   # results.json → table.md + chart.svg
 ```
 

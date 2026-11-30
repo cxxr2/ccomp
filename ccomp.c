@@ -452,7 +452,13 @@ static void vulkan_init(void) {
         unsetenv("VK_LOADER_DRIVERS_SELECT");
         VK(vkCreateInstance(&ici, NULL, &inst));
     }
-    VkXcbSurfaceCreateInfoKHR sci = {.sType = VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR, .connection = c,
+    /* Vulkan presents through a connection of its own. Mesa's WSI reads its Present events from the
+     * connection on a thread of its own, and on ours that thread also pulled in our events while the
+     * main loop slept in poll() on the socket: a window's damage then waited for the next thing to
+     * arrive, a frame or two later. */
+    xcb_connection_t *wsi = xcb_connect(NULL, NULL);
+    if (xcb_connection_has_error(wsi)) die("can't open a second connection to the X server for Vulkan");
+    VkXcbSurfaceCreateInfoKHR sci = {.sType = VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR, .connection = wsi,
                                      .window = overlay};
     VK(vkCreateXcbSurfaceKHR(inst, &sci, NULL, &surface));
     pick_gpu();
@@ -697,6 +703,7 @@ struct win {
     int glass;           /* stained glass behind it */
     int bold_gradient;   /* a terminal whose bold text gets the gradient */
     xcb_damage_damage_t damage;
+    xcb_xfixes_region_t dregion; /* what changed since the last copy, taken out of damage each frame */
     xcb_pixmap_t src;    /* the window's contents, as the X server keeps them */
     xcb_pixmap_t copy;   /* our copy of them, which the GPU reads */
     xcb_gcontext_t gc;
@@ -709,7 +716,6 @@ struct win {
     int blur_stale[4];   /* where on the screen what is under it changed since: x0, y0, x1, y1; none if x1 <= x0 */
     int stale;           /* needs its pixmaps made and imported again */
     int changed;         /* drawn into since the last copy */
-    int cx0, cy0, cx1, cy1; /* where, in the window: the box to copy */
     int ever_mapped;     /* shown before: mapping it again is a workspace switch, not an opening */
     int dead;            /* destroyed, kept only to finish closing */
     int anim;            /* AN_* */
@@ -945,8 +951,12 @@ static void add_win(xcb_window_t id, int at) {
         return;
     }
     w->damage = xcb_generate_id(c);
-    /* every changed rectangle as it happens: nothing to subtract, so no change can be lost in between */
-    xcb_damage_create(c, w->damage, id, XCB_DAMAGE_REPORT_LEVEL_RAW_RECTANGLES);
+    /* one event when it starts changing; each frame takes what changed out of the damage (take_damage).
+     * Raw rectangles sent an event for every rectangle drawn, which kept the X server busy: 64 small
+     * ones 120 times a second cost it a quarter of a core. */
+    xcb_damage_create(c, w->damage, id, XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
+    w->dregion = xcb_generate_id(c);
+    xcb_xfixes_create_region(c, w->dregion, 0, NULL);
     uint32_t mask = XCB_EVENT_MASK_PROPERTY_CHANGE;
     xcb_change_window_attributes(c, id, XCB_CW_EVENT_MASK, &mask);
     if (shape_event) xcb_shape_select_input(c, id, 1);
@@ -957,6 +967,7 @@ static void add_win(xcb_window_t id, int at) {
 static void remove_at(int i, int destroyed) {
     drop_image(&wins[i]);
     if (!destroyed && wins[i].damage) xcb_damage_destroy(c, wins[i].damage); /* a destroyed window takes its damage with it */
+    if (wins[i].dregion) xcb_xfixes_destroy_region(c, wins[i].dregion);
     memmove(wins + i, wins + i + 1, (size_t)(nwins - i - 1) * sizeof *wins);
     nwins--;
     changed_all();
@@ -1019,15 +1030,46 @@ static void await_copies(struct gpuimg *g) {
     close(ex.fd);
 }
 
-static void copy_contents(struct win *w) {
-    int fw = w->w + 2 * w->bw, fh = w->h + 2 * w->bw;
-    int x0 = w->cx0 < 0 ? 0 : w->cx0, y0 = w->cy0 < 0 ? 0 : w->cy0;
-    int x1 = w->cx1 > fw ? fw : w->cx1, y1 = w->cy1 > fh ? fh : w->cy1;
-    if (x1 > x0 && y1 > y0)
-        xcb_copy_area(c, w->src, w->copy, w->gc, (int16_t)x0, (int16_t)y0, (int16_t)x0, (int16_t)y0, (uint16_t)(x1 - x0),
-                      (uint16_t)(y1 - y0));
+/* Copy what changed: take it out of the window's damage and copy through it as the clip. The X
+ * server does both in order, so whatever is drawn after the copy is new damage and a new event;
+ * nothing is lost in between. Returns the request for the region, whose boxes the frame redraws;
+ * the reply comes with copies_done()'s, so it costs no extra wait. */
+static xcb_xfixes_fetch_region_cookie_t take_damage(struct win *w) {
+    xcb_damage_subtract(c, w->damage, XCB_NONE, w->dregion);
+    xcb_xfixes_set_gc_clip_region(c, w->gc, w->dregion, (int16_t)w->bw, (int16_t)w->bw); /* damage is inside the border */
+    xcb_copy_area(c, w->src, w->copy, w->gc, 0, 0, 0, 0, (uint16_t)(w->w + 2 * w->bw), (uint16_t)(w->h + 2 * w->bw));
     w->changed = 0, w->glow_dirty = 1, w->img.fresh = 1;
-    w->cx0 = w->cy0 = w->cx1 = w->cy1 = 0;
+    return xcb_xfixes_fetch_region(c, w->dregion);
+}
+
+static void blur_under(int from, int x0, int y0, int x1, int y1);
+
+/* The parts of the screen that the copied region changed. */
+static void damaged_boxes(struct win *w, xcb_xfixes_fetch_region_cookie_t ck) {
+    xcb_xfixes_fetch_region_reply_t *r = xcb_xfixes_fetch_region_reply(c, ck, NULL);
+    struct region reg = {0};
+    int fw = w->w + 2 * w->bw, fh = w->h + 2 * w->bw;
+    if (!r) region_add(&reg, 0, 0, fw, fh);
+    else {
+        xcb_rectangle_t *rs = xcb_xfixes_fetch_region_rectangles(r);
+        for (int k = 0, n = xcb_xfixes_fetch_region_rectangles_length(r); k < n; k++)
+            region_add(&reg, rs[k].x + w->bw, rs[k].y + w->bw, rs[k].x + w->bw + rs[k].width, rs[k].y + w->bw + rs[k].height);
+        free(r);
+    }
+    if (!w->mapped) return;
+    int g = w->bold_gradient && bloom_strength > 0 ? (int)bloom_radius + 1 : 0; /* its glow reaches past it */
+    for (int k = 0; k < reg.n; k++) {
+        int *b = reg.b[k];
+        redraw_box(w->x + b[0] - g, w->y + b[1] - g, w->x + b[2] + g, w->y + b[3] + g);
+        blur_under((int)(w - wins) + 1, w->x + b[0] - g, w->y + b[1] - g, w->x + b[2] + g, w->y + b[3] + g);
+    }
+}
+
+/* All of it, the first time. */
+static void copy_contents(struct win *w) {
+    xcb_damage_subtract(c, w->damage, XCB_NONE, XCB_NONE); /* copied now: what it had changed is in this copy */
+    xcb_copy_area(c, w->src, w->copy, w->gc, 0, 0, 0, 0, (uint16_t)(w->w + 2 * w->bw), (uint16_t)(w->h + 2 * w->bw));
+    w->changed = 0, w->glow_dirty = 1, w->img.fresh = 1;
 }
 
 static void ensure_image(struct win *w) {
@@ -1049,7 +1091,6 @@ static void ensure_image(struct win *w) {
     }
     w->gc = xcb_generate_id(c);
     xcb_create_gc(c, w->gc, w->copy, 0, NULL);
-    w->cx0 = w->cy0 = 0, w->cx1 = fw, w->cy1 = fh; /* all of it, the first time */
     copy_contents(w);
     redraw_all = 1;
 }
@@ -1553,16 +1594,25 @@ static void render(void) {
         if (was == AN_CLOSE) remove_at(i, 1);
         else if (was == AN_HIDE && !w->mapped) drop_image(w);
     }
-    int copied = 0, animating = 0;
+    int copied = 0, animating = 0, ntaken = 0;
+    static int *taken;
+    static xcb_xfixes_fetch_region_cookie_t *cookies;
+    static int ctaken;
+    if (ctaken < nwins) {
+        ctaken = nwins * 2;
+        taken = realloc(taken, ctaken * sizeof *taken), cookies = realloc(cookies, ctaken * sizeof *cookies);
+        if (!taken || !cookies) die("out of memory");
+    }
     for (int i = 0; i < nwins; i++) {
         struct win *w = &wins[i];
         animating |= w->anim != AN_NONE;
         int had = w->img.image != VK_NULL_HANDLE;
         ensure_image(w);
         if (!had && w->img.image) copied = 1; /* its first copy must be done before it is drawn */
-        if (w->changed && w->img.image) copy_contents(w), copied = 1;
+        if (w->changed && w->img.image) taken[ntaken] = i, cookies[ntaken++] = take_damage(w), copied = 1;
     }
     if (copied) copies_done(); /* the X server has done the copies before the GPU reads them */
+    for (int k = 0; k < ntaken; k++) damaged_boxes(&wins[taken[k]], cookies[k]);
     await_copies(&wallpaper);
     for (int i = 0; i < nwins; i++) await_copies(&wins[i].img);
     xcb_flush(c);
@@ -1833,21 +1883,7 @@ static void handle(xcb_generic_event_t *ev) {
         xcb_damage_notify_event_t *d = (void *)ev;
         struct win *w = find(d->drawable);
         if (!w) return;
-        /* Damage counts from inside the window's border; the pixmap, and w->x, from outside it */
-        int x0 = d->area.x + w->bw, y0 = d->area.y + w->bw, x1 = x0 + d->area.width, y1 = y0 + d->area.height;
-        if (!w->changed || w->cx1 <= w->cx0) w->cx0 = x0, w->cy0 = y0, w->cx1 = x1, w->cy1 = y1;
-        else {
-            if (x0 < w->cx0) w->cx0 = x0;
-            if (y0 < w->cy0) w->cy0 = y0;
-            if (x1 > w->cx1) w->cx1 = x1;
-            if (y1 > w->cy1) w->cy1 = y1;
-        }
-        w->changed = 1;
-        int g = w->bold_gradient && bloom_strength > 0 ? (int)bloom_radius + 1 : 0; /* its glow reaches past it */
-        if (w->mapped) {
-            redraw_box(w->x + x0 - g, w->y + y0 - g, w->x + x1 + g, w->y + y1 + g);
-            blur_under((int)(w - wins) + 1, w->x + x0 - g, w->y + y0 - g, w->x + x1 + g, w->y + y1 + g);
-        }
+        w->changed = 1; /* what changed is read when the frame copies it (take_damage) */
         dirty = 1;
         return;
     }

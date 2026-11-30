@@ -10,10 +10,10 @@ import json, os, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
 COMPS = {
-    "ccomp": [f"{HOME}/.local/bin/ccomp"],
+    "ccomp": [os.environ.get("CCOMP", f"{HOME}/.local/bin/ccomp")],
     "picom": ["picom", "--config", f"{HOME}/.config/picom/picom.conf"],
 }
-SCENARIOS = ["idle", "latency", "damage", "small", "move", "mapcycle"]
+SCENARIOS = os.environ.get("SCEN", "idle latency damage small move mapcycle").split()
 SECS = float(os.environ.get("SECS", 10))
 REPS = int(os.environ.get("REPS", 3))
 TCK = os.sysconf("SC_CLK_TCK")
@@ -50,10 +50,11 @@ def pidof(name):
 
 
 def stop_all():
-    for n in COMPS:
+    names = {n for n in COMPS} | {os.path.basename(cmd[0])[:15] for cmd in COMPS.values()}
+    for n in names:
         subprocess.run(["pkill", "-x", n])
     for _ in range(50):
-        if not any(pidof(n) for n in COMPS):
+        if not any(pidof(n) for n in names):
             break
         time.sleep(0.1)
     time.sleep(1)
@@ -73,7 +74,7 @@ def main():
     subprocess.run(["i3-msg", "-q", "workspace", "bench"])
     log = open(os.path.join(HERE, "compositors.log"), "a")
     try:
-        for name in COMPS:
+        for name in os.environ.get("ONLY", " ".join(COMPS)).split():
             stop_all()
             pid = start(name, log)
             for rep in range(REPS):
@@ -89,10 +90,10 @@ def main():
                     results["runs"].append(r)
     finally:
         stop_all()
-        subprocess.Popen([COMPS["ccomp"][0]], stdout=open(f"{HOME}/.xsession-errors", "a"), stderr=subprocess.STDOUT,
+        subprocess.Popen([f"{HOME}/.local/bin/ccomp"], stdout=open(f"{HOME}/.xsession-errors", "a"), stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True)
         subprocess.run(["i3-msg", "-q", "workspace", "back_and_forth"])
-    json.dump(results, open(os.path.join(HERE, "results.json"), "w"), indent=1)
+    json.dump(results, open(os.path.join(HERE, os.environ.get("OUT", "results.json")), "w"), indent=1)
 
 
 main()

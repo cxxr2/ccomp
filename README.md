@@ -38,6 +38,6 @@ pkill -USR2 ccomp    # e-ink: full refresh, clears the ghosts
 
 ## Benchmark
 
-Against picom v13 (GLX) with matching effects on the same desktop: ccomp uses about half the CPU and a third of the GPU time under load, and close to nothing when idle, because it only draws when something changed. Its weak spot is many small damage rectangles, which cost the X server far more under ccomp. Details, method and numbers: [bench/](bench/README.md).
+Against picom v13 (GLX) with matching effects on the same desktop, ccomp keeps up with the screen under every load while using about half the CPU and less GPU time and memory. The benchmark also found, and this repo fixed, an X server CPU cost on many small changes and a frame-pacing bug. Details, method and numbers: [bench/](bench/README.md).
 
 ![ccomp vs picom](bench/chart.svg)
